@@ -1,6 +1,6 @@
 use std::io;
 
-use stream_download::source::SourceStream;
+use stream_download::source::{ContentLength, DynamicLength, SourceStream};
 
 use crate::{config::Config, errors::HLSDecoderError, stream::HLSStream};
 
@@ -12,8 +12,17 @@ impl SourceStream for HLSStream {
         Self::try_new(params).await
     }
 
-    fn content_length(&self) -> Option<u64> {
-        self.content_length()
+    fn content_length(&self) -> ContentLength {
+        let stream_length = self.content_length();
+        match stream_length.reported {
+            None => ContentLength::new_unknown(),
+            Some(reported_length) => match stream_length.gathered {
+                Some(gathered_length) if gathered_length == reported_length => {
+                    ContentLength::new_static(reported_length)
+                }
+                _ => ContentLength::new_dynamic(reported_length, stream_length.gathered),
+            },
+        }
     }
 
     async fn seek_range(&mut self, start: u64, end: Option<u64>) -> io::Result<()> {

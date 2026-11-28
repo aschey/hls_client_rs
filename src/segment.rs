@@ -29,6 +29,12 @@ use {
 #[cfg(feature = "aes-encryption")]
 use crate::aes::{SegmentEncryptionData, SegmentListDecryptionState};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct StreamLength {
+    pub(crate) reported: Option<u64>,
+    pub(crate) gathered: Option<u64>,
+}
+
 #[async_trait]
 pub(crate) trait SegmentResolver<T, 'a>
 where
@@ -56,7 +62,7 @@ pub(crate) struct StreamSegment {
 }
 
 pub(crate) struct SegmentList {
-    pub(crate) cached_content_length: Mutex<Option<u64>>,
+    pub(crate) cached_content_length: Mutex<StreamLength>,
     pub(crate) segments: Vec<Arc<RwLock<StreamSegment>>>,
     #[cfg(feature = "aes-encryption")]
     pub(crate) decryption_state: Mutex<SegmentListDecryptionState>,
@@ -66,11 +72,9 @@ impl Debug for StreamSegment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug_struct = f.debug_struct("StreamSegment");
         debug_struct
-            .field("uri", &self.uri)
+            .field("uri", &self.uri.to_string())
             .field("content_type", &self.content_type)
             .field("content_length", &self.content_length);
-        // #[cfg(feature = "aes-encryption")]
-        // debug_struct.field("encryption_data", &self.encryption_data);
         debug_struct.finish()
     }
 }
@@ -80,9 +84,7 @@ impl Debug for SegmentList {
         let mut debug_struct = f.debug_struct("SegmentList");
         debug_struct
             .field("cached_content_length", &self.cached_content_length)
-            .field("segments", &self.segments);
-        // #[cfg(feature = "aes-encryption")]
-        // debug_struct.field("decryption_state", &self.decryption_state);
+            .field("segments_count", &self.segments.len());
         debug_struct.finish()
     }
 }
@@ -179,9 +181,18 @@ pub enum SeekResult {
 // SegmentList implementation
 impl SegmentList {
     pub fn new(segments: Vec<Arc<RwLock<StreamSegment>>>) -> Self {
+        let reported_content_length = segments
+            .iter()
+            .filter_map(|s| s.try_read().ok())
+            .map(|s| s.content_length)
+            .sum();
+        let content_length = StreamLength {
+            gathered: None,
+            reported: Some(reported_content_length),
+        };
         Self {
             segments,
-            cached_content_length: Mutex::new(None),
+            cached_content_length: Mutex::new(content_length),
             #[cfg(feature = "aes-encryption")]
             decryption_state: Mutex::new(SegmentListDecryptionState::new()),
         }
@@ -212,9 +223,9 @@ impl SegmentList {
     }
 
     /// Returns the total content length of all segments combined.
-    pub fn content_length(&self) -> Option<u64> {
+    pub fn content_length(&self) -> StreamLength {
         let cached_content_lenght_guard = self.cached_content_length.lock().unwrap();
-        cached_content_lenght_guard.or(Some(self.content_lengths().sum()))
+        cached_content_lenght_guard.clone()
     }
 
     /// Returns an iterator of content lengths for each segment.
@@ -267,7 +278,8 @@ impl SegmentList {
 
     /// Seeks to a specific segment within the list.
     pub fn seek_segment(&self, start: u64, end: Option<u64>) -> SeekResult {
-        if let Some(total_length) = self.content_length() {
+        let content_length = self.content_length();
+        if let Some(total_length) = content_length.gathered {
             if start == total_length && total_length != 0 {
                 return SeekResult::EndOfStream;
             }
@@ -319,9 +331,48 @@ impl SegmentList {
 
     /// Updates the cached content length.
     pub(crate) fn update_cached_content_length(&self) {
-        let mut cached_content_lenght_guard = self.cached_content_length.lock().unwrap();
-        if let Some(content_lenght_guard) = cached_content_lenght_guard.as_mut() {
-            *content_lenght_guard = self.content_lengths().sum();
+        let fully_fetched_and_decrypted_length = self
+            .segments
+            .iter()
+            .filter_map(|s| s.try_read().ok())
+            .filter_map(|s| {
+                let length = {
+                    #[cfg(feature = "aes-encryption")]
+                    if let Some(data) = &s.encryption_data {
+                        data.decrypted_content_length()
+                    } else {
+                        s.content_length
+                    }
+                };
+                if length > 0 {
+                    Some(s)
+                } else {
+                    None
+                }
+            })
+            .map(|s| {
+                #[cfg(feature = "aes-encryption")]
+                {
+                    if let Some(data) = &s.encryption_data {
+                        let decrypted_length = data.decrypted_content_length();
+                        if decrypted_length > 0 {
+                            return decrypted_length;
+                        }
+                    }
+                }
+                s.content_length
+            });
+        if self.segments.len() == fully_fetched_and_decrypted_length.clone().count() {
+            if let Ok(mut cached_content_lenght_guard) = self.cached_content_length.lock() {
+                let new_content_length = fully_fetched_and_decrypted_length.sum();
+                #[cfg(feature = "tracing")]
+                tracing::debug!(
+                    "Updated content length from {:?} to {}",
+                    cached_content_lenght_guard.gathered,
+                    new_content_length
+                );
+                cached_content_lenght_guard.gathered = Some(new_content_length);
+            }
         }
     }
 }

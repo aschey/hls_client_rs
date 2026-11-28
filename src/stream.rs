@@ -8,7 +8,7 @@ use tokio::sync::RwLock;
 use crate::{
     config::{Config, VariantStreamSelector},
     errors::HLSDecoderError,
-    segment::{SeekResult, SegmentList, SegmentResolver},
+    segment::{SeekResult, SegmentList, SegmentResolver, StreamLength},
     utils::{fetch_playlist, is_infinite_stream, parse_media_playlist, ReqwestStreamItem},
 };
 
@@ -71,7 +71,7 @@ impl HLSStream {
             stream_details: Arc::new(RwLock::new(details)),
         };
 
-        if content_length.is_none() {
+        if content_length.gathered.is_none() {
             ret.spawn_reload_loop();
         }
 
@@ -158,7 +158,7 @@ impl HLSStream {
             };
 
             #[cfg(feature = "tracing")]
-            tracing::debug!(
+            tracing::trace!(
                 "old_seg: {:?}, old_index: {}, newsegments: {:?}",
                 old_seg,
                 old_index,
@@ -211,7 +211,11 @@ impl HLSStream {
                         .await;
 
                 if resp.is_ok() {
-                    target_duration = stream_details.read().await.target_duration;
+                    let new_duration = stream_details.read().await.target_duration;
+                    if new_duration == target_duration {
+                        break;
+                    }
+                    target_duration = new_duration;
                 } else {
                     break;
                 }
@@ -286,17 +290,17 @@ impl HLSStream {
         }
     }
 
-    pub(crate) fn content_length(&self) -> Option<u64> {
+    pub(crate) fn content_length(&self) -> StreamLength {
         match self.stream_details.try_read() {
             Ok(guard) => {
                 let is_infinite_stream = is_infinite_stream(&guard.media_playlist);
                 if is_infinite_stream {
-                    None
+                    Default::default()
                 } else {
                     guard.segments.content_length()
                 }
             }
-            Err(_) => None,
+            Err(_) => Default::default(),
         }
     }
 }
@@ -346,8 +350,16 @@ impl Stream for HLSStream {
                 .poll_stream(cx, stream_details.current_index)
             {
                 std::task::Poll::Ready(Some(item)) => {
-                    // We got data from the current segment. Return it.
-                    return std::task::Poll::Ready(Some(item));
+                    match item {
+                        Ok(bytes) => {
+                            // We got data from the current segment. Return it.
+                            return std::task::Poll::Ready(Some(Ok(bytes)));
+                        }
+                        Err(err) => {
+                            // We got an error from the current segment. Return it.
+                            return std::task::Poll::Ready(Some(Err(err)));
+                        }
+                    }
                 }
                 std::task::Poll::Pending => {
                     // The underlying segment stream is waiting on I/O.
@@ -382,11 +394,8 @@ fn get_finished_poll_result(
     stream_details: &StreamDetails,
 ) -> std::task::Poll<Option<ReqwestStreamItem>> {
     // If the stream is infinite, always return pending. Otherwise tell the reader that we've exhausted the streams
-    if stream_details
-        .segments
-        .content_length()
-        .is_none_or(|c| c == 0)
-    {
+    let content_length = stream_details.segments.content_length();
+    if content_length.gathered.is_none_or(|c| c == 0) {
         std::task::Poll::Pending
     } else {
         std::task::Poll::Ready(None)
