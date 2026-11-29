@@ -38,7 +38,7 @@ impl Read for HLSDecoder {
                             self.buffer = Some(bytes)
                         }
                         Err(err) => {
-                            return Err(std::io::Error::new(std::io::ErrorKind::Other, err))
+                            return Err(std::io::Error::other(err))
                         }
                     }
                 } else {
@@ -76,16 +76,14 @@ impl Seek for HLSDecoder {
                 if let Some(content_len) = content_len.gathered {
                     let tmp_pos = (content_len as i64) + pos;
                     if tmp_pos < 0 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Other,
+                        return Err(std::io::Error::other(
                             HLSDecoderError::NegativeSeek,
                         ));
                     }
 
                     tmp_pos as u64
                 } else {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
+                    return Err(std::io::Error::other(
                         HLSDecoderError::NoContentLength,
                     ));
                 }
@@ -93,8 +91,7 @@ impl Seek for HLSDecoder {
             std::io::SeekFrom::Current(pos) => {
                 let tmp_pos = self.current_pos as i64 + pos;
                 if tmp_pos < 0 {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
+                    return Err(std::io::Error::other(
                         HLSDecoderError::NegativeSeek,
                     ));
                 }

@@ -58,7 +58,7 @@ pub(crate) struct StreamSegment {
     pub(crate) content_length: u64,
     pub(crate) headers: HeaderMap,
     #[cfg(feature = "aes-encryption")]
-    pub(crate) encryption_data: Option<Arc<Box<SegmentEncryptionData>>>,
+    pub(crate) encryption_data: Option<Arc<SegmentEncryptionData>>,
 }
 
 pub(crate) struct SegmentList {
@@ -102,7 +102,7 @@ impl StreamSegment {
         headers: HeaderMap,
         content_type: String,
         content_length: u64,
-        #[cfg(feature = "aes-encryption")] encryption_data: Option<Arc<Box<SegmentEncryptionData>>>,
+        #[cfg(feature = "aes-encryption")] encryption_data: Option<Arc<SegmentEncryptionData>>,
     ) -> Self {
         Self {
             uri,
@@ -152,7 +152,7 @@ impl StreamSegment {
                 client.get(segment_uri).send().await
             }
         }
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|e| io::Error::other(e.to_string()))?;
         #[cfg(feature = "tracing")]
         tracing::trace!(
             "HTTP range request finished in {:?}",
@@ -225,7 +225,7 @@ impl SegmentList {
     /// Returns the total content length of all segments combined.
     pub fn content_length(&self) -> StreamLength {
         let cached_content_lenght_guard = self.cached_content_length.lock().unwrap();
-        cached_content_lenght_guard.clone()
+        *cached_content_lenght_guard
     }
 
     /// Returns an iterator of content lengths for each segment.
@@ -303,7 +303,7 @@ impl SegmentList {
             SeekResult::Located {
                 index: idx,
                 local_start: Some(local_start),
-                local_end: local_end,
+                local_end,
             }
         } else {
             SeekResult::OutOfBounds
@@ -314,7 +314,7 @@ impl SegmentList {
     pub fn find_segment(&self, uri: Url) -> Option<usize> {
         self.segments
             .iter()
-            .position(|s| s.try_read().map_or(false, |guard| guard.uri == uri))
+            .position(|s| s.try_read().is_ok_and(|guard| guard.uri == uri))
     }
 
     /// Replaces a segment with a new one.

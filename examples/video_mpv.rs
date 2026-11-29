@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     protocol.register()?;
     mpv.command("loadfile", &[&format!("stream://{url}"), "append-play"])?;
 
-    let mut mpv_client = mpv.create_client("client".into())?;
+    let mpv_client = mpv.create_client("client".into())?;
     tokio::task::spawn_blocking(move || loop {
         let ev = mpv_client
             .wait_event(600.)

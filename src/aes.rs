@@ -7,11 +7,11 @@ use std::{
     task::{Context, Poll},
 };
 
-use aes::Aes128;
+use aes::{cipher::BlockModeDecrypt, Aes128};
 use async_trait::async_trait;
 use bytes::Bytes;
 use cbc::{
-    cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit},
+    cipher::{block_padding::Pkcs7, KeyIvInit},
     Decryptor,
 };
 use futures::{future::join_all, TryStreamExt};
@@ -93,7 +93,7 @@ impl SegmentListDecryptionState {
     fn decrypt(&mut self, key: [u8; 16], iv: [u8; 16]) -> Result<Bytes, StreamItemError> {
         let decryptor = Decryptor::<Aes128>::new((&key).into(), (&iv).into());
         let res = decryptor
-            .decrypt_padded_mut::<Pkcs7>(&mut self.buffer)
+            .decrypt_padded::<Pkcs7>(&mut self.buffer)
             .map_err(|e| StreamItemError::Decryption(e.to_string()))
             .map(Bytes::copy_from_slice);
         self.buffer.clear();
@@ -213,16 +213,16 @@ impl<'a> SegmentResolver<DownloadAesSegmentParams, 'a> for SegmentList {
         if let Some(first_segment) = media_playlist.segments.get(0) {
             if let Some(ref map) = first_segment.map {
                 segment_metas.push(SegmentMeta {
-                    uri: resolve_uri(&map.uri()),
-                    key_info: map.keys().get(0).cloned(),
+                    uri: resolve_uri(map.uri()),
+                    key_info: map.keys().first().cloned(),
                     media_sequence: starting_sequence,
                 });
             }
         }
         for (i, (_, segment)) in media_playlist.segments.iter().enumerate() {
             segment_metas.push(SegmentMeta {
-                uri: resolve_uri(&segment.uri()),
-                key_info: segment.keys().get(0).cloned(),
+                uri: resolve_uri(segment.uri()),
+                key_info: segment.keys().first().cloned(),
                 media_sequence: starting_sequence + i,
             });
         }
@@ -231,7 +231,7 @@ impl<'a> SegmentResolver<DownloadAesSegmentParams, 'a> for SegmentList {
         let mut key_requests = HashMap::new();
         for meta in &segment_metas {
             if let Some(key) = meta.key_info {
-                let key_uri = resolve_uri(&key.uri());
+                let key_uri = resolve_uri(key.uri());
                 if let Entry::Vacant(entry) = key_requests.entry(key_uri) {
                     entry.insert(key.iv.to_slice());
                 }
@@ -266,7 +266,7 @@ impl<'a> SegmentResolver<DownloadAesSegmentParams, 'a> for SegmentList {
                 let uri = meta.uri;
 
                 let (key, iv) = if let Some(key_info) = meta.key_info {
-                    let key_uri = resolve_uri(&key_info.uri());
+                    let key_uri = resolve_uri(key_info.uri());
                     let decrypted_key = cached_keys.get(&key_uri).cloned().flatten();
                     (decrypted_key, key_info.iv.to_slice())
                 } else {
@@ -316,17 +316,8 @@ impl<'a> SegmentResolver<DownloadAesSegmentParams, 'a> for SegmentList {
         let boxed_stream: ReqwestStream = Box::new(stream);
         let stream = Arc::new(RwLock::new(boxed_stream));
 
-        let encryption_data = {
-            if let Some(key) = key {
-                Some(Arc::new(Box::new(SegmentEncryptionData::new(
-                    key,
-                    iv,
-                    media_sequence,
-                ))))
-            } else {
-                None
-            }
-        };
+        let encryption_data =
+            { key.map(|key| Arc::new(SegmentEncryptionData::new(key, iv, media_sequence))) };
         let segment = StreamSegment::new(
             uri,
             stream,
@@ -388,7 +379,7 @@ impl<'a> SegmentResolver<DownloadAesSegmentParams, 'a> for SegmentList {
                 }
             }
         } else {
-            return Poll::Pending;
+            Poll::Pending
         }
     }
 }

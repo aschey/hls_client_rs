@@ -1,6 +1,7 @@
 use std::error::Error;
 
 use hls_client::{config::ConfigBuilder, decoder::HLSDecoder};
+use rodio::{Decoder, DeviceSinkBuilder, Player};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -20,11 +21,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     .await?;
 
     let handle = tokio::task::spawn_blocking(move || {
-        let stream_handle =
-            rodio::OutputStreamBuilder::open_default_stream().expect("open default audio stream");
-        let sink = rodio::Sink::connect_new(&stream_handle.mixer());
-        sink.append(rodio::Decoder::new(decoder)?);
-        sink.sleep_until_end();
+        let sink = DeviceSinkBuilder::open_default_sink()?;
+        let player = Player::connect_new(sink.mixer());
+        player.append(Decoder::new(decoder)?);
+        player.sleep_until_end();
 
         Ok::<_, Box<dyn Error + Send + Sync>>(())
     });

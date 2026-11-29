@@ -21,7 +21,7 @@ pub(crate) struct StreamDetails {
 }
 
 pub struct HLSStream {
-    pub(crate) config: Arc<Box<Config>>,
+    pub(crate) config: Arc<Config>,
     pub(crate) stream_details: Arc<RwLock<StreamDetails>>,
     pub(crate) media_playlist_url: Url,
 }
@@ -37,7 +37,7 @@ impl HLSStream {
                     .to_file_path()
                     .map_err(|_| HLSDecoderError::MissingURLError)?;
 
-                fs::read_to_string(&path).map_err(|e| HLSDecoderError::IoError(e))?
+                fs::read_to_string(&path).map_err(HLSDecoderError::IoError)?
             }
             _ => {
                 let resp = client
@@ -67,7 +67,7 @@ impl HLSStream {
         let content_length = details.segments.content_length();
         let ret = Self {
             media_playlist_url: playlist.parse()?,
-            config: Arc::new(Box::new(config)),
+            config: Arc::new(config),
             stream_details: Arc::new(RwLock::new(details)),
         };
 
@@ -262,10 +262,7 @@ impl HLSStream {
                 stream_details.finished = true;
                 Ok(())
             }
-            SeekResult::OutOfBounds => Err(io::Error::new(
-                io::ErrorKind::Other,
-                "start offset out of range",
-            )),
+            SeekResult::OutOfBounds => Err(io::Error::other("start offset out of range")),
             SeekResult::Located {
                 index,
                 local_start,

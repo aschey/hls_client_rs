@@ -1,6 +1,6 @@
 use std::io;
 
-use stream_download::source::{ContentLength, DynamicLength, SourceStream};
+use stream_download::source::{ContentLength, SourceStream};
 
 use crate::{config::Config, errors::HLSDecoderError, stream::HLSStream};
 
@@ -36,7 +36,7 @@ impl SourceStream for HLSStream {
 
         let should_seek = Self::reload_playlist(&config, &media_playlist, stream_details, true)
             .await
-            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+            .map_err(io::Error::other)?;
 
         if should_seek && self.supports_range_request().await {
             self.seek_range(current_position, None).await?;
